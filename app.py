@@ -15,6 +15,7 @@ from functools import wraps
 
 from flask import (Flask, Response, abort, flash, g, redirect, render_template,
                    request, session, url_for)
+from jinja2 import ChoiceLoader, DictLoader, FileSystemLoader
 from werkzeug.exceptions import HTTPException
 from werkzeug.security import check_password_hash, generate_password_hash
 
@@ -122,6 +123,26 @@ def csrf_token():
     return tok
 
 
+# Templates: use the templates/ folder, falling back to the copy compiled into
+# templates_bundle.py (a .py file is always deployed, data files may not be).
+try:
+    from templates_bundle import TEMPLATES as _BUNDLED_TEMPLATES
+except ImportError:  # pragma: no cover
+    _BUNDLED_TEMPLATES = {}
+app.jinja_env.loader = ChoiceLoader([FileSystemLoader(os.path.join(BASE_DIR, "templates")),
+                                     DictLoader(_BUNDLED_TEMPLATES)])
+
+
+def render_safe(template, status, **ctx):
+    """Render a page; if even that fails, return plain HTML rather than crashing."""
+    try:
+        return render_template(template, **ctx), status
+    except Exception:
+        app.logger.exception("Could not render %s", template)
+        return ("<h1>%s</h1><p>The app could not display this page. Check the deployment logs.</p>" % status,
+                status)
+
+
 # Globals (not just context-processor values) so imported macros can see them too.
 app.jinja_env.globals.update(csrf_token=csrf_token, KINDS=KINDS, STATUS_LABEL=STATUS_LABEL,
                              SPLIT_LABEL=SPLIT_LABEL)
@@ -137,7 +158,7 @@ def before_request():
         return None
     problems = config_problems()
     if problems:
-        return render_template("config_error.html", problems=problems), 503
+        return render_safe("config_error.html", 503, problems=problems)
     g.db = open_db()
     g.settings = load_settings()
     g.user_count = g.db.one("SELECT COUNT(*) AS n FROM users")["n"]
@@ -200,7 +221,7 @@ def handle_error(exc):
         code, message = 500, "Something went wrong on our side."
     if g.get("db") is not None:
         g.db.rollback()
-    return render_template("error.html", code=code, message=message), code
+    return render_safe("error.html", code, code=code, message=message)
 
 
 @app.get("/healthz")
